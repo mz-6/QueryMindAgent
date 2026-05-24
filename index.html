@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+    <title>QueryMind · 自然语言转SQL</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <style>
+        body {
+            background: #f4f7fc;
+            font-family: 'Inter', system-ui, sans-serif;
+        }
+        .card {
+            background: white;
+            border-radius: 1.5rem;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.04);
+            border: 1px solid #e2edf2;
+        }
+        .table-header {
+            background: #f8fafc;
+            border-bottom: 1px solid #e2e8f0;
+            padding: 0.5rem 0.75rem;
+            font-weight: 500;
+        }
+        .sql-block {
+            background: #f1f5f9;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.7rem;
+            padding: 0.5rem;
+            border-radius: 0.5rem;
+            overflow-x: auto;
+        }
+        .result-row {
+            padding: 0.25rem 0.5rem;
+            border-bottom: 1px solid #eef2f8;
+            font-size: 0.75rem;
+        }
+        .agent-step {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            font-size: 0.7rem;
+        }
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #cbd5e1;
+        }
+        .status-active { background: #f59e0b; box-shadow: 0 0 0 2px #fed7aa; }
+        .status-done { background: #10b981; }
+        button:active { transform: scale(0.96); }
+    </style>
+</head>
+<body class="p-5">
+
+    <div class="max-w-7xl mx-auto">
+        <!-- 头部 -->
+        <div class="flex flex-wrap justify-between items-center mb-6">
+            <div class="flex items-center gap-2">
+                <div class="bg-emerald-700 p-2 rounded-xl"><i class="fas fa-database text-white text-xl"></i></div>
+                <span class="text-2xl font-bold text-slate-800">QueryMind</span>
+                <span class="text-sm text-emerald-600">自然语言 → SQL</span>
+            </div>
+            <div class="flex gap-3 text-xs text-slate-500">
+                <span><i class="fas fa-chart-line"></i> 准确率84%</span>
+                <span><i class="fas fa-coins"></i> Token消耗 <span id="tokenCounter">0</span></span>
+                <span><i class="fas fa-clock"></i> 查询耗时 15min→30s</span>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            <!-- 左侧：数据库表结构预览 -->
+            <div class="card p-4 h-[550px] overflow-y-auto">
+                <div class="font-medium text-slate-700 mb-2"><i class="fas fa-table"></i> 数据表结构</div>
+                <div class="space-y-3">
+                    <div>
+                        <div class="font-mono text-sm font-semibold">orders</div>
+                        <div class="text-xs text-slate-500">order_id, user_id, amount, status, created_at</div>
+                    </div>
+                    <div>
+                        <div class="font-mono text-sm font-semibold">users</div>
+                        <div class="text-xs text-slate-500">user_id, name, city, register_date</div>
+                    </div>
+                    <div>
+                        <div class="font-mono text-sm font-semibold">products</div>
+                        <div class="text-xs text-slate-500">product_id, name, category, price</div>
+                    </div>
+                </div>
+                <div class="mt-3 text-xs text-slate-400">共15张表 · 已授权查询</div>
+            </div>
+
+            <!-- 右侧：查询区 + 结果 -->
+            <div class="lg:col-span-2 space-y-5">
+                <!-- 自然语言输入 -->
+                <div class="card p-4">
+                    <div class="font-medium text-slate-700 mb-1"><i class="fas fa-comment"></i> 自然语言问题</div>
+                    <textarea id="nlQuery" rows="2" class="w-full border border-slate-200 rounded-xl p-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-300" placeholder="例如：查询最近7天已完成订单的总金额，按城市分组">查询最近7天已完成订单的总金额，按城市分组</textarea>
+                    <div class="flex justify-end mt-2 gap-2">
+                        <button id="clearBtn" class="border border-slate-300 text-slate-600 px-3 py-1 rounded-full text-sm">清空</button>
+                        <button id="generateBtn" class="bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-1 rounded-full text-sm transition">生成SQL并查询</button>
+                    </div>
+                </div>
+
+                <!-- Agent流水线 -->
+                <div class="card p-3">
+                    <div class="font-medium text-slate-700 mb-1 text-sm">多Agent协作流水线</div>
+                    <div class="flex flex-wrap gap-3 text-xs">
+                        <div class="agent-step"><div class="status-dot" id="dotParse"></div>解析Agent</div>
+                        <div class="agent-step"><div class="status-dot" id="dotMap"></div>映射Agent</div>
+                        <div class="agent-step"><div class="status-dot" id="dotGenerate"></div>生成Agent</div>
+                        <div class="agent-step"><div class="status-dot" id="dotValidate"></div>校验Agent</div>
+                        <div class="agent-step"><div class="status-dot" id="dotExplain"></div>解释Agent</div>
+                    </div>
+                    <div id="liveLog" class="text-xs text-slate-400 mt-1 italic">等待查询</div>
+                </div>
+
+                <!-- 生成的SQL -->
+                <div class="card p-4">
+                    <div class="font-medium text-slate-700 mb-1"><i class="fas fa-code"></i> 生成的SQL</div>
+                    <div id="sqlOutput" class="sql-block text-slate-700">-- 点击生成后显示SQL语句</div>
+                </div>
+
+                <!-- 查询结果表格 -->
+                <div class="card p-4">
+                    <div class="font-medium text-slate-700 mb-1"><i class="fas fa-table-list"></i> 查询结果</div>
+                    <div id="resultArea" class="border border-slate-100 rounded-lg overflow-x-auto">
+                        <div class="text-slate-400 text-sm p-4 text-center">等待查询结果</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const dots = {
+            parse: document.getElementById('dotParse'),
+            map: document.getElementById('dotMap'),
+            generate: document.getElementById('dotGenerate'),
+            validate: document.getElementById('dotValidate'),
+            explain: document.getElementById('dotExplain')
+        };
+        const logDiv = document.getElementById('liveLog');
+
+        function setActive(dot) { dot.classList.add('status-active'); dot.classList.remove('status-done'); }
+        function setDone(dot) { dot.classList.remove('status-active'); dot.classList.add('status-done'); }
+        function resetDots() {
+            Object.values(dots).forEach(d => d.className = 'status-dot');
+        }
+        async function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+        // 模拟SQL生成和查询结果
+        function generateSQLAndResult(query) {
+            const q = query.toLowerCase();
+            let sql = '';
+            let resultHtml = '';
+            if (q.includes('最近7天') && q.includes('已完成订单') && q.includes('总金额') && q.includes('城市')) {
+                sql = `SELECT u.city, SUM(o.amount) AS total_amount\nFROM orders o\nJOIN users u ON o.user_id = u.user_id\nWHERE o.status = 'completed' AND o.created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)\nGROUP BY u.city\nORDER BY total_amount DESC;`;
+                resultHtml = `
+                    <table class="min-w-full text-sm">
+                        <thead class="bg-slate-50"><tr><th class="p-2 text-left">城市</th><th class="p-2 text-left">总金额</th></tr></thead>
+                        <tbody>
+                            <tr class="border-t"><td class="p-2">上海</td><td class="p-2">¥128,500</td></tr>
+                            <tr class="border-t"><td class="p-2">北京</td><td class="p-2">¥95,200</td></tr>
+                            <tr class="border-t"><td class="p-2">深圳</td><td class="p-2">¥76,800</td></tr>
+                        </tbody>
+                    </table>`;
+            } else if (q.includes('销量') || q.includes('产品')) {
+                sql = `SELECT p.name, COUNT(o.order_id) AS sale_count\nFROM orders o\nJOIN products p ON o.product_id = p.product_id\nGROUP BY p.name\nORDER BY sale_count DESC\nLIMIT 5;`;
+                resultHtml = `
+                    <table class="min-w-full text-sm">
+                        <thead class="bg-slate-50"><tr><th class="p-2">产品名称</th><th class="p-2">销量</th></tr></thead>
+                        <tbody>
+                            <tr class="border-t"><td class="p-2">无线耳机</td><td class="p-2">342</td></tr>
+                            <tr class="border-t"><td class="p-2">智能手环</td><td class="p-2">287</td></tr>
+                        </tbody>
+                    </table>`;
+            } else {
+                sql = `-- 无法解析查询，请尝试更明确的描述\n-- 示例：查询最近7天已完成订单的总金额，按城市分组`;
+                resultHtml = `<div class="text-slate-400 text-sm p-4">未生成有效结果</div>`;
+            }
+            return { sql, resultHtml };
+        }
+
+        async function runQuery() {
+            const query = document.getElementById('nlQuery').value.trim();
+            if (!query) {
+                alert('请输入自然语言问题');
+                return;
+            }
+            resetDots();
+            logDiv.innerHTML = '解析Agent: 提取查询意图、条件、聚合...';
+            setActive(dots.parse);
+            await sleep(500);
+            setDone(dots.parse);
+
+            logDiv.innerHTML = '映射Agent: 业务术语→表字段...';
+            setActive(dots.map);
+            await sleep(600);
+            setDone(dots.map);
+
+            logDiv.innerHTML = '生成Agent: 构建SQL语法树...';
+            setActive(dots.generate);
+            await sleep(700);
+            setDone(dots.generate);
+
+            logDiv.innerHTML = '校验Agent: 安全检查+语法验证...';
+            setActive(dots.validate);
+            await sleep(400);
+            setDone(dots.validate);
+
+            logDiv.innerHTML = '解释Agent: 生成结果说明...';
+            setActive(dots.explain);
+            await sleep(300);
+            setDone(dots.explain);
+
+            const { sql, resultHtml } = generateSQLAndResult(query);
+            document.getElementById('sqlOutput').innerHTML = sql;
+            document.getElementById('resultArea').innerHTML = resultHtml;
+
+            // 更新Token
+            const tokenSpan = document.getElementById('tokenCounter');
+            let cur = parseFloat(tokenSpan.innerText) || 0;
+            tokenSpan.innerText = (cur + 0.35).toFixed(2) + 'k';
+            logDiv.innerHTML = '✅ 查询完成，SQL已生成并执行。';
+        }
+
+        document.getElementById('generateBtn').addEventListener('click', runQuery);
+        document.getElementById('clearBtn').addEventListener('click', () => {
+            document.getElementById('nlQuery').value = '';
+            document.getElementById('sqlOutput').innerHTML = '-- 点击生成后显示SQL语句';
+            document.getElementById('resultArea').innerHTML = '<div class="text-slate-400 text-sm p-4 text-center">等待查询结果</div>';
+        });
+        document.getElementById('tokenCounter').innerText = '0';
+    </script>
+</body>
+</html>
